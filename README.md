@@ -6,7 +6,7 @@ fastwc — a fast wc rewrite
 - [Benchmarks](#benchmarks)
 - [Uninstall](#Uninstall)
 - [Usage](#usage)
-- [Testing Conditions](#testing-conditions)
+- [System Info](#system-info)
 
 ## Quick Start
 - **On Arch**
@@ -71,6 +71,6 @@ cargo uninstall fastwc
 ## Usage
 `fastwc` does not add any additional flags to the original `wc`. All flags are the same and behave the same. The --help message was changed though.
 
-## Testing Conditions
+## System Info
 
-https://gist.github.com/CallMeAlphabet/4b7022c4b1a8849e6943526de6a23582
+https://alphabet.is-a.dev/uses

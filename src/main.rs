@@ -879,7 +879,7 @@ struct CountOutcome {
 }
 
 fn count_path(path: Option<&OsString>, opts: &Options) -> io::Result<CountOutcome> {
-    let is_stdin = path.is_none() || (path.map(|p| p.as_bytes() == b"-").unwrap_or(false) && !opts.end_of_opts);
+    let is_stdin = path.is_none_or(|p| p.as_bytes() == b"-");
 
     if is_stdin {
         if only_bytes(opts) {
@@ -994,7 +994,7 @@ fn compute_widths(opts: &Options, files: &[OsString], nflags: usize) -> [usize; 
         }
     } else {
         for f in files {
-            let md = if f.as_bytes() == b"-" && !opts.end_of_opts {
+            let md = if f.as_bytes() == b"-" {
                 fs::metadata("/dev/stdin")
             } else {
                 fs::metadata(f)

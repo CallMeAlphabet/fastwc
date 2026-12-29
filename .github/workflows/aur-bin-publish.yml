@@ -30,6 +30,7 @@ jobs:
 
           git clone ssh://aur@aur.archlinux.org/fastwc-bin.git /tmp/aur-bin
           cd /tmp/aur-bin
+          git checkout -B master origin/master
 
           NEW_VERSION=${{ github.event.workflow_run.run_number }}
           sed -i "s/^pkgver=.*/pkgver=$NEW_VERSION/" PKGBUILD
@@ -47,7 +48,7 @@ jobs:
             echo "No changes to push"
           else
             git commit -m "Auto-bump to build $NEW_VERSION"
-            git push
+            git push origin master
           fi
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}

@@ -37,6 +37,7 @@ jobs:
           echo "=== end diagnostic ==="
 
           cd /tmp/aur-repo
+          git checkout -B master origin/master
 
           NEW_VERSION=$GITHUB_RUN_NUMBER
           sed -i "s/^pkgver=.*/pkgver=$NEW_VERSION/" PKGBUILD
@@ -55,7 +56,7 @@ jobs:
             echo "No changes to push"
           else
             git commit -m "Auto-bump to build $GITHUB_RUN_NUMBER"
-            git push
+            git push origin master
           fi
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}

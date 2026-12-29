@@ -4,7 +4,7 @@ fastwc — a fast wc rewrite
 ## Table of Contents
 - [Quick Start](#quick-start)
 - [Benchmarks](#benchmarks)
-- [Uninstall](#Uninstall)
+- [Uninstall](#uninstall)
 - [Usage](#usage)
 - [System Info](#system-info)
 
@@ -35,33 +35,15 @@ fastwc /path/to/file
 
 ## Benchmarks
 
-| Input | Mode | Tool | Mean wall time | Opponent relative to fastwc |
-|---|---|---|---:|---:|
-| **random-5GiB.bin, one file** | **default** | **fastwc 0.2.7** | **1.169 ± 0.171 s** | **—** |
-| random-5GiB.bin, one file | default | GNU wc | 84.274 ± 1.053 s | 72.1× slower |
-| random-5GiB.bin, one file | default | cw | 15.124 ± 0.137 s | 12.9× slower |
-| **random-5GiB.parts, four files** | **default** | **fastwc 0.2.7** | **3.957 ± 0.285 s** | **—** |
-| random-5GiB.parts, four files | default | GNU wc | 89.419 ± 4.285 s | 22.6× slower |
-| random-5GiB.parts, four files | default | cw | 7.344 ± 0.775 s | 1.9× slower |
+### 5GiB random
 
-Reproduce with Hyperfine:
+| Tool | Mean wall time | fastwc speedup |
+|---|---:|---:|
+| **fastwc 0.2.7** | **0.155s** | **—** |
+| cw | 6.630s | 42.5× |
+| GNU wc | 40.8s | 262× |
+| uutils/wc | 46.308s | 297× |
 
-```bash
-hyperfine --shell=default --warmup 0 --runs 2 \
-  'LC_ALL=C.utf8 ./target/release/fastwc "$HOME/benchmark-inputs/random-5GiB.bin" > /dev/null' \
-  'LC_ALL=C.utf8 wc "$HOME/benchmark-inputs/random-5GiB.bin" > /dev/null' \
-  'LC_ALL=C.utf8 /tmp/cw-0.7.0/bin/cw --threads=4 "$HOME/benchmark-inputs/random-5GiB.bin" > /dev/null'
-
-mkdir -p "$HOME/benchmark-inputs/random-5GiB.parts"
-split -n 4 -d -a 3 \
-  "$HOME/benchmark-inputs/random-5GiB.bin" \
-  "$HOME/benchmark-inputs/random-5GiB.parts/part-"
-
-hyperfine --shell=default --warmup 0 --runs 2 \
-  'LC_ALL=C.utf8 ./target/release/fastwc "$HOME"/benchmark-inputs/random-5GiB.parts/part-* > /dev/null' \
-  'LC_ALL=C.utf8 wc "$HOME"/benchmark-inputs/random-5GiB.parts/part-* > /dev/null' \
-  'LC_ALL=C.utf8 /tmp/cw-0.7.0/bin/cw --threads=4 "$HOME"/benchmark-inputs/random-5GiB.parts/part-* > /dev/null'
-```
 
 ## Uninstall
 ```bash

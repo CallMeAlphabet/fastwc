@@ -7,6 +7,10 @@ on:
     workflows: ["release"]
     types: [completed]
 
+concurrency:
+  group: aur-bin-publish
+  cancel-in-progress: false
+
 jobs:
   aur-bin-publish:
     runs-on: ubuntu-latest

@@ -12,6 +12,10 @@ on:
 
   workflow_dispatch:
 
+concurrency:
+  group: aur-publish
+  cancel-in-progress: false
+
 jobs:
   aur-publish:
     runs-on: ubuntu-latest

@@ -37,6 +37,28 @@ mod lane {
         pub fn simd_ge(self, o: V) -> M {
             unsafe { M(_mm256_cmpeq_epi8(_mm256_max_epu8(self.0, o.0), self.0)) }
         }
+        #[inline(always)]
+        pub fn zero() -> V {
+            unsafe { V(_mm256_setzero_si256()) }
+        }
+        #[inline(always)]
+        pub fn cmpeq_bytes(self, o: V) -> V {
+            unsafe { V(_mm256_cmpeq_epi8(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn sub_bytes(self, o: V) -> V {
+            unsafe { V(_mm256_sub_epi8(self.0, o.0)) }
+        }
+        #[inline(always)]
+        pub fn sad_sum(self) -> u64 {
+            unsafe {
+                let z = _mm256_setzero_si256();
+                let s = _mm256_sad_epu8(self.0, z);
+                let mut out = [0u64; 4];
+                _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, s);
+                out[0] + out[1] + out[2] + out[3]
+            }
+        }
     }
     impl std::ops::BitAnd for V {
         type Output = V;
@@ -232,14 +254,22 @@ fn ascii_ws_mask(chunk: V) -> M {
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[target_feature(enable = "avx2")]
 unsafe fn count_lines_avx2(data: &[u8]) -> u64 {
+    let nl = V::splat(b'\n');
     let mut lines = 0u64;
     let mut i = 0usize;
-    while i + 4 * LANE <= data.len() {
-        lines += bitmask(eq_splat(load_at(data, i), b'\n')).count_ones() as u64;
-        lines += bitmask(eq_splat(load_at(data, i + LANE), b'\n')).count_ones() as u64;
-        lines += bitmask(eq_splat(load_at(data, i + 2 * LANE), b'\n')).count_ones() as u64;
-        lines += bitmask(eq_splat(load_at(data, i + 3 * LANE), b'\n')).count_ones() as u64;
-        i += 4 * LANE;
+    while i + 16 * 8 * LANE <= data.len() {
+        let mut acc = V::zero();
+        let mut k = 0;
+        while k < 16 {
+            let mut j = 0;
+            while j < 8 {
+                acc = acc.sub_bytes(load_at(data, i + (k * 8 + j) * LANE).cmpeq_bytes(nl));
+                j += 1;
+            }
+            k += 1;
+        }
+        lines += acc.sad_sum();
+        i += 16 * 8 * LANE;
     }
     while i + LANE <= data.len() {
         lines += bitmask(eq_splat(load_at(data, i), b'\n')).count_ones() as u64;
@@ -276,6 +306,10 @@ fn count_buf_unicode(
     want_chars: bool,
     mode: WsMode,
 ) -> (u64, u64, u64, u64, bool) {
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    if !want_chars && avx512_available() {
+        return unsafe { count_buf_unicode_512(data, carry_in, mode) };
+    }
     if avx2_available() {
         return unsafe { count_buf_unicode_impl(data, carry_in, want_chars, mode) };
     }
@@ -315,24 +349,80 @@ pub fn find_line_control(data: &[u8], start: usize) -> usize {
     i
 }
 
+
+const fn seq_len_table() -> [u8; 256] {
+    let mut t = [1u8; 256];
+    let mut b = 0xC2usize;
+    while b <= 0xDF { t[b] = 2; b += 1; }
+    while b <= 0xEF { t[b] = 3; b += 1; }
+    while b <= 0xF7 { t[b] = 4; b += 1; }
+    while b <= 0xFB { t[b] = 5; b += 1; }
+    while b <= 0xFD { t[b] = 6; b += 1; }
+    t
+}
+
+static SEQ_LEN: [u8; 256] = seq_len_table();
+static SEQ_MASK: [u32; 8] = [0, 0, 0x1F, 0x0F, 0x07, 0x03, 0x01, 0];
+static SEQ_MIN: [u32; 8] = [0, 0, 0, 0x800, 0x10000, 0x20_0000, 0x400_0000, 0];
+
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[target_feature(enable = "avx2")]
 unsafe fn segment_width_avx2(data: &[u8], unicode: bool) -> i64 {
     let mut width = 0i64;
     let mut i = 0usize;
-    while i + LANE + 5 <= data.len() {
+    let lead_lo = V::splat(0xC2);
+    let lead_hi = V::splat(0xFD);
+    while i + LANE + 8 <= data.len() {
         let chunk = load_at(data, i);
         let printable = chunk.simd_ge(V::splat(0x20)) & chunk.simd_le(V::splat(0x7e));
         width += bitmask(printable).count_ones() as i64;
         if unicode {
-            let mut high = arch::_mm256_movemask_epi8(chunk.0) as u32 as u64;
-            while high != 0 {
-                let pos = high.trailing_zeros() as usize;
-                let (cp, len, valid) = ws::decode(data, i + pos);
+            let lead_mask = bitmask(chunk.simd_ge(lead_lo) & chunk.simd_le(lead_hi));
+            let cont_mask = bitmask((chunk & V::splat(0xC0)).simd_eq(V::splat(0x80)));
+            let followed = (lead_mask & (cont_mask >> 1)).count_ones();
+            if followed * 4 >= lead_mask.count_ones() * 3 {
+                let mut m = lead_mask as u64;
+                while m != 0 {
+                    let pos = m.trailing_zeros() as usize;
+                    let (cp, len, valid) = ws::decode(data, i + pos);
+                    if valid {
+                        width += ws::display_width(cp, true);
+                    }
+                    m &= !(((1u64 << len) - 1) << pos);
+                }
+                i += LANE;
+                continue;
+            }
+            let mut m = lead_mask as u64;
+            while m != 0 {
+                let pos = m.trailing_zeros() as usize;
+                let w = u64::from_le(unsafe { std::ptr::read_unaligned(data.as_ptr().add(i + pos) as *const u64) });
+                let b = (w & 0xFF) as usize;
+                let len = SEQ_LEN[b] as u32;
+                let tails = ((w >> 8) & 0xC0C0_C0C0_C0C0_C0C0) ^ 0x8080_8080_8080_8080;
+                let ncont = (tails.trailing_zeros() / 8).min(5);
+                let mask = SEQ_MASK[len as usize];
+                let b0 = (w as u32) & mask;
+                let b1 = ((w >> 8) & 0x3F) as u32;
+                let b2 = ((w >> 16) & 0x3F) as u32;
+                let b3 = ((w >> 24) & 0x3F) as u32;
+                let b4 = ((w >> 32) & 0x3F) as u32;
+                let b5 = ((w >> 40) & 0x3F) as u32;
+                let packed = ((b0 as u64) << 30)
+                    | ((b1 as u64) << 24)
+                    | ((b2 as u64) << 18)
+                    | ((b3 as u64) << 12)
+                    | ((b4 as u64) << 6)
+                    | (b5 as u64);
+                let cp = (packed >> (6 * (6 - len))) as u32;
+                let valid = ncont >= len - 1
+                    && cp >= SEQ_MIN[len as usize]
+                    && cp.wrapping_sub(0xD800) >= 0x800;
                 if valid {
                     width += ws::display_width(cp, true);
                 }
-                high &= !(((1u64 << len) - 1) << pos);
+                let advance = if valid { len } else { 1 };
+                m &= !(((1u64 << advance) - 1) << pos);
             }
         }
         i += LANE;
@@ -882,4 +972,132 @@ mod tests {
     fn _chars_tail_used() {
         let _ = chars_tail_scalar(b"abc", 0);
     }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+mod wide {
+    use super::arch::*;
+
+    pub const L: usize = 64;
+
+    #[inline(always)]
+    pub fn load(data: &[u8], i: usize) -> __m512i {
+        unsafe { _mm512_loadu_si512(data.as_ptr().add(i) as *const __m512i) }
+    }
+
+    #[inline(always)]
+    pub fn splat(b: u8) -> __m512i {
+        unsafe { _mm512_set1_epi8(b as i8) }
+    }
+
+    #[inline(always)]
+    pub fn eq_mask(v: __m512i, b: u8) -> u64 {
+        unsafe { _mm512_cmpeq_epi8_mask(v, splat(b)) }
+    }
+
+    #[inline(always)]
+    pub fn high_mask(v: __m512i) -> u64 {
+        unsafe { _mm512_movepi8_mask(v) }
+    }
+
+    #[inline(always)]
+    pub fn le_mask(v: __m512i, b: u8) -> u64 {
+        unsafe { _mm512_cmple_epu8_mask(v, splat(b)) }
+    }
+
+    #[inline(always)]
+    pub fn ge_mask(v: __m512i, b: u8) -> u64 {
+        unsafe { _mm512_cmpge_epu8_mask(v, splat(b)) }
+    }
+
+    #[inline(always)]
+    pub fn ws_mask(v: __m512i) -> u64 {
+        unsafe {
+            let ge = _mm512_cmpge_epu8_mask(v, splat(0x09));
+            let le = _mm512_cmple_epu8_mask(v, splat(0x0d));
+            (ge & le) | _mm512_cmpeq_epi8_mask(v, splat(b' '))
+        }
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+pub fn avx512_available() -> bool {
+    std::arch::is_x86_feature_detected!("avx512f") && std::arch::is_x86_feature_detected!("avx512bw")
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+#[target_feature(enable = "avx512f,avx512bw")]
+unsafe fn ws_seq_masks_512(data: &[u8], i: usize, nbsp: bool) -> (u64, u64) {
+    use wide::*;
+    let chunk = load(data, i);
+    let next1 = load(data, i + 1);
+
+    let is_c2 = eq_mask(chunk, ws::LEAD_C2);
+    let is_e1 = eq_mask(chunk, ws::LEAD_E1);
+    let is_e2 = eq_mask(chunk, ws::LEAD_E2);
+    let is_e3 = eq_mask(chunk, ws::LEAD_E3);
+
+    let at1_80 = eq_mask(next1, 0x80);
+    let at1_81 = eq_mask(next1, 0x81);
+    let at1_9a = eq_mask(next1, 0x9a);
+    let at1_a0 = if nbsp { eq_mask(next1, ws::NBSP_BYTE) } else { 0 };
+
+    let ws2 = is_c2 & at1_a0;
+    if (is_e1 | is_e2 | is_e3 | is_c2) & (at1_80 | at1_81 | at1_9a | at1_a0) == 0 {
+        return (0, 0);
+    }
+
+    let next2 = load(data, i + 2);
+    let at2_80 = eq_mask(next2, 0x80);
+
+    let mut low = ge_mask(next2, 0x80) & le_mask(next2, 0x8A);
+    if !nbsp {
+        low &= !eq_mask(next2, 0x87);
+    }
+    let mut sep = eq_mask(next2, 0xA8) | eq_mask(next2, 0xA9);
+    if nbsp {
+        sep |= eq_mask(next2, 0xAF);
+    }
+    let mut narrow = eq_mask(next2, 0x9F);
+    if nbsp {
+        narrow |= eq_mask(next2, 0xA0);
+    }
+    let e2_hit = (at1_80 & (low | sep)) | (at1_81 & narrow);
+    let hit = (is_e2 & e2_hit) | (at2_80 & ((is_e1 & at1_9a) | (is_e3 & at1_80)));
+    (ws2, hit)
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+#[target_feature(enable = "avx512f,avx512bw")]
+unsafe fn count_buf_unicode_512(data: &[u8], carry_in: bool, mode: WsMode) -> (u64, u64, u64, u64, bool) {
+    use wide::*;
+    let mut lines = 0u64;
+    let mut words = 0u64;
+    let mut carry = carry_in;
+    let mut ws_carry = 0u64;
+    let mut i = 0usize;
+    while i + L + 3 <= data.len() {
+        let chunk = load(data, i);
+        let ascii_ws_bits = ws_mask(chunk);
+        let nl_bits = eq_mask(chunk, b'\n');
+
+        let wide_masks: u128 = if high_mask(chunk) == 0 {
+            0
+        } else {
+            let (ws2, ws3) = unsafe { ws_seq_masks_512(data, i, mode.nbsp) };
+            ((ws2 as u128) | ((ws2 as u128) << 1))
+                | ((ws3 as u128) | ((ws3 as u128) << 1) | ((ws3 as u128) << 2))
+        };
+        let ws_all = ascii_ws_bits | (wide_masks as u64) | ws_carry;
+        ws_carry = (wide_masks >> L) as u64;
+
+        lines += nl_bits.count_ones() as u64;
+        words += (!ws_all & ((ws_all << 1) | (carry as u64))).count_ones() as u64;
+        carry = (ws_all >> (L - 1)) & 1 == 1;
+        i += L;
+    }
+    i += ws_carry.count_ones() as usize;
+    let (t_lines, t_words, _, _, t_carry) =
+        ws::count_scalar_unicode(&data[i..], carry, false, mode);
+    (lines + t_lines, words + t_words, data.len() as u64, 0, t_carry)
 }

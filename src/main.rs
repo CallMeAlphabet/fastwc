@@ -1215,7 +1215,27 @@ fn errmsg(e: &io::Error) -> String {
     }
 }
 
+fn thread_count() -> usize {
+    std::env::var("RAYON_NUM_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .min(8)
+        })
+}
+
 fn main() -> ExitCode {
+    match rayon::ThreadPoolBuilder::new().num_threads(thread_count()).build() {
+        Ok(pool) => pool.install(run_and_exit),
+        Err(_) => run_and_exit(),
+    }
+}
+
+fn run_and_exit() -> ExitCode {
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

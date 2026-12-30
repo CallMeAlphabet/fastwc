@@ -33,16 +33,18 @@ cargo install fastwc
 fastwc /path/to/file
 ```
 
+**Note:** fastwc uses up to 8 worker threads by default. Set `RAYON_NUM_THREADS` to override it.
+
 ## Benchmarks
 
 ### 5GiB random
 
 | Tool | Mean wall time | fastwc speedup |
 |---|---:|---:|
-| **fastwc 0.2.7** | **0.155s** | **—** |
-| cw | 6.630s | 42.5× |
-| GNU wc | 40.8s | 262× |
-| uutils/wc | 46.308s | 297× |
+| **fastwc 0.3.0** | **0.122s** | **—** |
+| cw | 6.630s | 54.3× |
+| GNU wc | 40.8s | 334× |
+| uutils/wc | 46.308s | 380× |
 
 
 ## Uninstall
